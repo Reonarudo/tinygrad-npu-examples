@@ -1,0 +1,25 @@
+diff --git a/tinygrad/runtime/support/zhouyi/dev.py b/tinygrad/runtime/support/zhouyi/dev.py
+index ba8f9a81a..06c8fe0ac 100644
+--- a/tinygrad/runtime/support/zhouyi/dev.py
++++ b/tinygrad/runtime/support/zhouyi/dev.py
+@@ -208,7 +208,20 @@ class RawDevice:
+   def wbuf_alloc(self, nbytes: int) -> tuple[int, mmap.mmap]:
+     """Weight memory of `nbytes` (whole 2 MiB chunks, zeroed): (id, its write-combine mapping). ENOMEM: no contiguous chunks."""
+     _, wid, off = self._wslot(30, "<QQQ", nbytes, 0, 0)
++    if not hasattr(self, "_wbuf_off"): self._wbuf_off = {}
++    self._wbuf_off[wid] = off
+     return wid, mmap.mmap(self.fd, -(-nbytes // self.WSLOT_CHUNK) * self.WSLOT_CHUNK, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=off)
++  WBUF_MMAP_CACHED = 1 << 35
++  def wbuf_map_cached(self, wid: int, nbytes: int) -> mmap.mmap|None:
++    """A READ-ONLY view of weight buffer `wid` through the CPU's caches (the KMD's AIPU_WBUF_MMAP_CACHED), for host code that reads the
++    weights the NPU reads (a CPU pool computing some experts in place). The write-combine view reads ~3x slower and defeats any
++    interleaved load. It shows what the buffer held when mapped: fill it first (a later write through the write-combine view is not
++    seen here). None on a driver without it (the flagged offset is refused: EINVAL)."""
++    try: return mmap.mmap(self.fd, -(-nbytes // self.WSLOT_CHUNK) * self.WSLOT_CHUNK, mmap.MAP_SHARED, mmap.PROT_READ,
++                          offset=self._wbuf_off[wid] | self.WBUF_MMAP_CACHED)
++    except OSError as e:
++      if e.errno in (errno.EINVAL, errno.EOPNOTSUPP, errno.EPERM): return None
++      raise
+   def wbuf_free(self, wid: int):
+     self.drain()
+     self._wslot(31, "<Q", wid, write_only=True)      # EBUSY while mmap()ed or mapped in a slot
